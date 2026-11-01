@@ -62,7 +62,13 @@ button{font-family:inherit;cursor:pointer}textarea{font-family:inherit;resize:no
 #hdr::after{content:'';position:absolute;bottom:-1px;left:0;right:0;height:1px;background:linear-gradient(90deg,var(--accent) 0%,transparent 40%);opacity:.4}
 .logo{font-size:12px;font-weight:600;letter-spacing:4px;color:var(--accent);flex-shrink:0}
 .hdr-center{display:flex;align-items:center;gap:14px;flex:1}
-.hdr-date{font-size:11px;color:var(--t3)}
+.hdr-date{font-size:11px;color:var(--t3);min-width:132px;text-align:center}
+.day-nav{background:transparent;border:1px solid var(--b2);color:var(--t2);width:22px;height:22px;border-radius:var(--r);font-size:14px;line-height:1;display:flex;align-items:center;justify-content:center;padding:0}
+.day-nav:hover{background:var(--s3);color:var(--t1)}
+.day-tag{background:var(--ad);border:1px solid var(--accent);color:var(--accent);font-size:9px;padding:2px 8px;border-radius:var(--r);letter-spacing:1px}
+.day-tag.future{background:rgba(91,156,246,.12);border-color:var(--blue);color:var(--blue)}
+.day-tag.past{background:var(--s3);border-color:var(--b2);color:var(--t3)}
+.hdr-center .hdr-prog{margin-left:6px}
 .hdr-prog{font-size:10px;color:var(--t3)}.hdr-prog .pd{color:var(--green);font-weight:500}.hdr-prog .pp{color:var(--accent);margin-left:6px}
 .hdr-right{display:flex;align-items:center;gap:5px;flex-shrink:0}
 .sync-dot{width:7px;height:7px;border-radius:50%;flex-shrink:0;transition:background .3s}
@@ -116,6 +122,17 @@ button{font-family:inherit;cursor:pointer}textarea{font-family:inherit;resize:no
 
 /* GRID */
 #tgrid{flex:1;overflow-y:auto;background:var(--bg)}
+#tpanel{width:380px;min-width:300px;display:flex;flex-direction:column;border-right:1px solid var(--b1);background:var(--s1);overflow:hidden}
+.tp-hdr{display:flex;align-items:center;justify-content:space-between;padding:12px 14px 6px}
+.tp-hint{font-size:9px;color:var(--t4);padding:0 14px 8px;line-height:1.7;border-bottom:1px solid var(--b1)}
+.tp-hint b{color:var(--t3);font-weight:500}
+.tp-body{flex:1;display:flex;min-height:0}
+#txt-gut{width:22px;flex-shrink:0;overflow:hidden;padding-top:10px;background:var(--s1)}
+#txt-gut div{height:22px;display:flex;align-items:center;justify-content:center;font-size:11px;cursor:default}
+#txt-ta{flex:1;min-width:0;background:var(--bg);border:none;border-left:1px solid var(--b1);color:var(--t1);font-family:inherit;font-size:12px;line-height:22px;padding:10px 12px;outline:none;white-space:pre;overflow:auto;resize:none}
+#txt-ta::placeholder{color:var(--t4)}
+.tp-close{background:transparent;border:none;color:var(--t3);font-size:14px;padding:0 4px}
+.tp-close:hover{color:var(--t1)}
 #tgrid-inner{position:relative}
 .trow{display:flex;height:40px;flex-shrink:0;position:relative;overflow:visible}
 .trow.over{background:rgba(240,160,48,.1)!important;outline:1px solid var(--accent)}
@@ -332,13 +349,17 @@ CREATE POLICY "open" ON timebox FOR ALL USING (true) WITH CHECK (true);</div>
 <div id="hdr">
   <span class="logo">TIMEBOX</span>
   <div class="hdr-center">
+    <button class="day-nav" onclick="shiftDay(-1)" title="이전 날">‹</button>
     <span class="hdr-date" id="hdr-date"></span>
+    <button class="day-nav" onclick="shiftDay(1)" title="다음 날">›</button>
+    <button class="day-tag" id="day-tag" onclick="goToDay(TK)"></button>
     <span class="hdr-prog hidden" id="hdr-prog"></span>
   </div>
   <div class="hdr-right">
     <div class="sync-dot local" id="sync-dot"></div>
     <span class="sync-lbl" id="sync-lbl">로컬</span>
     <span class="user-badge" id="user-badge"></span>
+    <button class="tab" id="txt-btn" onclick="toggleTextPanel()" title="메모장처럼 텍스트로 시간표 쓰기">✎ 텍스트</button>
     <div class="tabs">
       <button class="tab on" data-v="today" onclick="setView('today')">오늘</button>
       <button class="tab" data-v="month" onclick="setView('month')">월별</button>
@@ -354,7 +375,7 @@ CREATE POLICY "open" ON timebox FOR ALL USING (true) WITH CHECK (true);</div>
         <div id="carry-list"></div>
       </div>
       <div class="lp-sec">
-        <div class="sec-lbl la">오늘 할 일</div>
+        <div class="sec-lbl la" id="lbl-tasks">오늘 할 일</div>
         <div class="add-row">
           <input class="add-input" id="add-input" type="text" placeholder="할 일을 입력하세요..." maxlength="120" onkeydown="if(event.key==='Enter')addTask()">
           <button class="add-btn" onclick="addTask()">+</button>
@@ -363,10 +384,22 @@ CREATE POLICY "open" ON timebox FOR ALL USING (true) WITH CHECK (true);</div>
       <div id="tlist"></div>
       <div id="prog-wrap"><div class="prog-track"><div class="prog-fill" id="prog-fill" style="width:0%"></div></div></div>
     </div>
+    <div id="tpanel" class="hidden">
+      <div class="tp-hdr">
+        <div class="sec-lbl la" style="margin-bottom:0">텍스트로 쓰기</div>
+        <button class="tp-close" onclick="toggleTextPanel(false)" title="닫기">×</button>
+      </div>
+      <div class="tp-hint"><b>09:20 - 10:00 미팅</b> 시간표에 들어감 · <b>12:00 점심</b> 30분 · 시간 없이 쓰면 미배정 · 줄 앞 <b>✓</b> 완료</div>
+      <div class="tp-body">
+        <div id="txt-gut"></div>
+        <textarea id="txt-ta" wrap="off" spellcheck="false" placeholder="09:00 - 10:00 은지님 미팅 준비&#10;10:00 - 10:20 CS/환불 처리&#10;수출 바우처 자료 체크"
+          oninput="onTxtInput()" onblur="onTxtBlur()" onscroll="document.getElementById('txt-gut').scrollTop=this.scrollTop"></textarea>
+      </div>
+    </div>
     <div id="tgrid"><div id="tgrid-inner"></div></div>
     <div id="rp">
       <div class="rp-sec">
-        <div class="sec-lbl la">오늘 TOP 3 <span style="font-size:8px;color:var(--t4);margin-left:4px">드래그 or 클릭</span></div>
+        <div class="sec-lbl la"><span id="lbl-top3">오늘 TOP 3</span> <span style="font-size:8px;color:var(--t4);margin-left:4px">드래그 or 클릭</span></div>
         <div id="top3-list"></div>
       </div>
       <div class="rp-sec">
@@ -379,7 +412,7 @@ CREATE POLICY "open" ON timebox FOR ALL USING (true) WITH CHECK (true);</div>
       </div>
       <div id="thoughts-wrap">
         <div class="th-hdr">
-          <div class="sec-lbl ld" style="margin-bottom:0">오늘의 생각</div>
+          <div class="sec-lbl ld" style="margin-bottom:0" id="lbl-th">오늘의 생각</div>
           <span id="th-save"></span>
         </div>
         <textarea id="th-ta" placeholder="오늘의 생각, 배운 것, 내일 할 것...&#10;&#10;자유롭게 적어보세요." oninput="autoSaveTh()"></textarea>
@@ -435,6 +468,7 @@ function fmtM(d){return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,
 function uid(){return 'u'+Date.now().toString(36)+Math.random().toString(36).substr(2,5);}
 function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
 const TK=fmt(TODAY), YK=fmt(YESTERDAY), MK=fmtM(TODAY);
+let DK=TK; // 화면에 보이는 날짜 (오늘/내일/...)
 
 /* ── STORAGE ── */
 const CFG='timebox_cfg_';
@@ -677,8 +711,8 @@ function userBusy(){
 /* 로컬 저장소에 반영. 화면 상태(state)에 영향 있으면 true */
 function applyLocal(key,str){
   lsSet(key,str); bkSet(key,str);
-  if(key===TK){try{state.tasks=migrateDurations(JSON.parse(str));}catch{} return true;}
-  if(key===YK||key==='carried:'+YK||key==='top3:'+TK||key==='goals:'+MK||key==='thoughts:'+TK||key.startsWith('plan')||key==='books'||/^\d{4}-\d{2}-\d{2}$/.test(key)) return true;
+  if(key===DK){try{state.tasks=migrateDurations(JSON.parse(str));}catch{} return true;}
+  if(key===YK||key==='carried:'+YK||key==='top3:'+DK||key==='goals:'+MK||key==='thoughts:'+DK||key.startsWith('plan')||key==='books'||/^\d{4}-\d{2}-\d{2}$/.test(key)) return true;
   return false;
 }
 function refreshViews(){
@@ -850,9 +884,8 @@ async function launchApp(){
   document.getElementById('app').classList.remove('hidden');
   document.getElementById('user-badge').textContent=cfgGet('user_email')||'';
   const d=TODAY;
-  document.getElementById('hdr-date').textContent=
-    `${d.getFullYear()}.${String(d.getMonth()+1).padStart(2,'0')}.${String(d.getDate()).padStart(2,'0')} ${KR[d.getDay()]}요일`;
   document.getElementById('g-mo-lbl').textContent=`${d.getMonth()+1}월`;
+  updateDayHeader();
 
   migrateOldData();
   buildTimeGrid();
@@ -861,6 +894,7 @@ async function launchApp(){
   // 1. 이 기기 데이터 즉시 표시
   loadLocalData();
   render();
+  if(cfgGet('text_panel')==='1') toggleTextPanel(true);
 
   // 2. 클라우드와 동기화한 뒤에 계획 자동 추가 (다른 기기 데이터 덮어쓰기 방지)
   startSync().finally(()=>{autoAddTodayPlans();});
@@ -872,17 +906,18 @@ function loadLocalData(){
     const b=bkGet(key);if(b){lsSet(key,b);return b;}
     return null;
   }
-  try{const t=get(TK);state.tasks=t?migrateDurations(JSON.parse(t)):[];}catch{state.tasks=[];}
+  try{const t=get(DK);state.tasks=t?migrateDurations(JSON.parse(t)):[];}catch{state.tasks=[];}
   try{
+    if(DK!==TK) throw 0; // 이월은 오늘 화면에서만
     const y=get(YK);
     // Fix1: 이미 이월된 항목은 다시 안 뜨게
     const carried=JSON.parse(lsGet('carried:'+YK)||'[]');
     state.carryover=y?JSON.parse(y).filter(x=>!x.completed&&!carried.includes(x.id)):[];
   }catch{state.carryover=[];}
-  try{const t3=get('top3:'+TK);state.top3=t3?JSON.parse(t3):mk3();}catch{state.top3=mk3();}
+  try{const t3=get('top3:'+DK);state.top3=t3?JSON.parse(t3):mk3();}catch{state.top3=mk3();}
   try{const g=get('goals:'+MK);state.goals=g?JSON.parse(g):[];}catch{state.goals=[];}
   try{
-    const th=get('thoughts:'+TK);
+    const th=get('thoughts:'+DK);
     const ta=document.getElementById('th-ta');
     if(ta&&document.activeElement!==ta){
       let v=th||''; try{if(v.startsWith('"'))v=JSON.parse(v);}catch{}
@@ -893,9 +928,10 @@ function loadLocalData(){
 
 /* Fix2: 미리 쓴 계획 → 오늘 할 일 자동 추가 */
 function autoAddTodayPlans(){
-  if(lsGet('plan_added:'+TK)) return; // 이미 추가됨 (다른 기기 포함)
+  if(DK<TK) return;
+  if(lsGet('plan_added:'+DK)) return; // 이미 추가됨 (다른 기기 포함)
   try{
-    const plans=JSON.parse(lsGet('plan:'+TK)||'[]');
+    const plans=JSON.parse(lsGet('plan:'+DK)||'[]');
     const undone=plans.filter(p=>!p.done);
     if(!undone.length) return;
     let added=0;
@@ -906,7 +942,7 @@ function autoAddTodayPlans(){
       }
     });
     if(added>0){saveToday();render();}
-    storeSet('plan_added:'+TK,'1');
+    storeSet('plan_added:'+DK,'1');
   }catch{}
 }
 
@@ -1022,8 +1058,8 @@ const state={
   selectedDay:null,monthCache:{},
 };
 
-function saveToday(){storeSet(TK,state.tasks);}
-function saveT3(){storeSet('top3:'+TK,state.top3);}
+function saveToday(){storeSet(DK,state.tasks);}
+function saveT3(){storeSet('top3:'+DK,state.top3);}
 function saveGoals(){storeSet('goals:'+MK,state.goals);}
 
 /* ── TASKS ── */
@@ -1112,7 +1148,7 @@ function autoSaveTh(){
   clearTimeout(thTimer);
   thTimer=setTimeout(()=>{
     const v=document.getElementById('th-ta').value;
-    storeSet('thoughts:'+TK,v);
+    storeSet('thoughts:'+DK,v);
     sv.textContent='저장됨 ✓';sv.className='saved';
     setTimeout(()=>{sv.textContent='';},2000);
   },700);
@@ -1290,6 +1326,7 @@ function renderLeft(){
       </div>`;});
   }
   document.getElementById('tlist').innerHTML=h;
+  if(!TXT.applying) regenText();
 }
 function renderTop3(){
   const H=['가장 중요한 일...','두 번째 중요한 일...','세 번째 중요한 일...'];
@@ -1438,7 +1475,8 @@ function setView(v){
   state.view=v;
   document.getElementById('today').classList.toggle('hidden',v!=='today');
   document.getElementById('month').classList.toggle('hidden',v!=='month');
-  document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('on',b.dataset.v===v));
+  document.querySelectorAll('.tab[data-v]').forEach(b=>b.classList.toggle('on',b.dataset.v===v));
+  document.getElementById('txt-btn').classList.toggle('hidden',v!=='today');
   if(v==='month')loadMonth();
 }
 function changeMonth(d){
@@ -1453,7 +1491,7 @@ function loadMonth(){
     const k=`${yr}-${String(mo+1).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
     const r=lsGet(k);if(r)state.monthCache[k]=JSON.parse(r);
   }
-  if(yr===TODAY.getFullYear()&&mo===TODAY.getMonth())state.monthCache[TK]=state.tasks;
+  if(DK.startsWith(`${yr}-${String(mo+1).padStart(2,'0')}`))state.monthCache[DK]=state.tasks;
   renderMonth();renderMonthGoals();renderBooks();
 }
 function renderMonth(){
@@ -1474,19 +1512,20 @@ function renderMonth(){
     let nc=dow===0?'su':dow===6?'sa':'r';if(isToday)nc='t';
     const pct=tot>0?Math.round((dn/tot)*100):0;
     const bc=(dn===tot&&tot>0)?'var(--green)':'var(--accent)';
-    const pctTxt=tot>0?`<span style="font-size:8px;color:${dn===tot?'var(--green)':'var(--t4)'}">${pct}%</span>`:'';
+    const pctTxt=tot>0&&!isFuture?`<span style="font-size:8px;color:${dn===tot?'var(--green)':'var(--t4)'}">${pct}%</span>`:'';
     let inner=`<div class="dc-num ${nc}"><span>${day}${isToday?` <span style="font-size:7px">오늘</span>`:''}</span>${pctTxt}</div>`;
-    if(!isFuture&&dt.length){
-      dt.slice(0,4).forEach(t=>{
-        inner+=`<div class="d-task ${t.completed?'dn':''}">
-          <span class="dot">${t.completed?'✓':'·'}</span>
+    if(dt.length){
+      const shown=isFuture?[...dt].sort((a,b)=>(a.slot||'99').localeCompare(b.slot||'99')):dt;
+      shown.slice(0,4).forEach(t=>{
+        inner+=`<div class="d-task ${t.completed?'dn':''} ${isFuture?'pl':''}">
+          <span class="dot">${t.completed?'✓':isFuture?(t.slot?t.slot:'▸'):'·'}</span>
           <span class="txt">${esc(t.text)}</span>
         </div>`;
       });
       if(dt.length>4)inner+=`<div class="d-more">+${dt.length-4}개 더</div>`;
-      inner+=`<div class="dbar"><div class="dbar-f" style="width:${pct}%;background:${bc}"></div></div>`;
+      if(!isFuture)inner+=`<div class="dbar"><div class="dbar-f" style="width:${pct}%;background:${bc}"></div></div>`;
     }
-    if(isFuture){
+    if(isFuture&&!lsGet('plan_added:'+k)){
       const pr=lsGet('plan:'+k);const plans=pr?JSON.parse(pr):[];
       plans.slice(0,3).forEach(p=>{
         inner+=`<div class="d-task pl"><span class="dot" style="color:var(--blue)">▸</span><span class="txt">${esc(p.text)}</span></div>`;
@@ -1516,11 +1555,15 @@ function renderDetail(){
   const isFuture=k>TK,isToday=k===TK;
   let h=`<div class="dd-hdr">
     <span>${k.replace(/-/g,'.')}</span>
-    <span style="font-size:9px;color:${isFuture?'var(--blue)':isToday?'var(--accent)':'var(--t4)'}">${isFuture?'미리 계획':isToday?'오늘':'기록'}</span>
+    <span style="display:flex;align-items:center;gap:8px">
+      <span style="font-size:9px;color:${isFuture?'var(--blue)':isToday?'var(--accent)':'var(--t4)'}">${isFuture?'미리 계획':isToday?'오늘':'기록'}</span>
+      <button onclick="goToDay('${k}')" style="background:var(--ad);border:1px solid var(--accent);color:var(--accent);font-family:inherit;font-size:9px;padding:3px 9px;border-radius:var(--r);cursor:pointer;letter-spacing:.5px">시간표로 짜기 →</button>
+    </span>
   </div>`;
 
+  const planMerged=isFuture&&!!lsGet('plan_added:'+k);
   // 할 일 섹션 (수정 가능)
-  if(!isFuture){
+  if(!isFuture||dt.length||planMerged){
     h+=`<div class="dd-section-lbl">할 일</div>`;
     if(!dt.length) h+=`<div style="font-size:11px;color:var(--t4);margin-bottom:4px">기록 없음</div>`;
     else{
@@ -1551,9 +1594,9 @@ function renderDetail(){
     }
   }
 
-  // 계획/메모 섹션
+  // 계획/메모 섹션 (시간표로 옮겨진 미래 날짜는 위 할 일 목록에서 바로 편집)
   const plans=JSON.parse(lsGet('plan:'+k)||'[]');
-  h+=`<div class="dd-plan-section">
+  if(!planMerged) h+=`<div class="dd-plan-section">
     <div class="dd-plan-lbl">${isFuture?'📋 할 일 미리 쓰기':'📌 메모'}</div>
     <div class="dd-plan-row">
       <input class="dd-plan-input" id="plan-inp-${k}" type="text" placeholder="${isFuture?'이날 할 일을 미리 적어보세요...':'메모 추가...'}" maxlength="100"
@@ -1577,11 +1620,11 @@ function renderDetail(){
 
 /* ── DAY DETAIL TASK EDIT ── */
 function getDayTasks(k){
-  if(k===TK) return state.tasks;
+  if(k===DK) return state.tasks;
   const r=lsGet(k); return r?JSON.parse(r):[];
 }
 function saveDayTasks(k,tasks){
-  if(k===TK){state.tasks=tasks;saveToday();renderLeft();renderGrid();renderProg();}
+  if(k===DK){state.tasks=tasks;saveToday();renderLeft();renderGrid();renderProg();}
   else{storeSet(k,tasks);state.monthCache[k]=tasks;}
   renderMonth();
 }
@@ -1597,7 +1640,7 @@ function ddSaveTask(k,id,val){
   const t=tasks.find(x=>x.id===id); if(!t||t.text===v) return;
   t.text=v; saveDayTasks(k,tasks);
   // top3 sync
-  if(k===TK){const s=state.top3.find(x=>x.taskId===id);if(s){s.text=v;saveT3();renderTop3();}}
+  if(k===DK){const s=state.top3.find(x=>x.taskId===id);if(s){s.text=v;saveT3();renderTop3();}}
 }
 function ddRemoveTask(k,id){
   const tasks=getDayTasks(k).filter(x=>x.id!==id);
@@ -1663,6 +1706,196 @@ function renderBooks(){
       <button class="book-del" onclick="removeBook('${b.id}')">×</button>
     </div>`).join('');
 }
+
+/* ══════════ 텍스트 모드: 메모장처럼 쓰면 시간표와 연동 ══════════ */
+const TXT={open:false,lineIds:[],applying:false,timer:null,drafts:[]};
+const TXT_MIN=5*60, TXT_MAX=24*60;
+function txtFmt(m){m=Math.min(m,TXT_MAX);return String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');}
+function txtMin(h,mm){
+  h=+h; mm=+(mm||0);
+  if(isNaN(h)||isNaN(mm)||h>24||mm>59) return null;
+  return Math.min(TXT_MAX,Math.round((h*60+mm)/10)*10);
+}
+/* 한 줄 해석: 'slot' 시간 있음 / 'todo' 시간 없음 / 'draft' 시간만 있고 내용 없음 / 'blank' */
+function txtParse(line){
+  let s=line.trim();
+  if(!s) return {kind:'blank'};
+  let done=false;
+  if(/^[✓✔]/.test(s)){done=true;s=s.replace(/^[✓✔]\s*/,'');}
+  else if(/^\[[xX]\]/.test(s)){done=true;s=s.replace(/^\[[xX]\]\s*/,'');}
+  let m=s.match(/^(\d{1,2})(?::(\d{2})|(\d{2}))?\s*[-~]\s*(\d{1,2})(?::(\d{2})|(\d{2}))?(?:\s+(.*))?$/);
+  if(m){
+    const a=txtMin(m[1],m[2]||m[3]), b=txtMin(m[4],m[5]||m[6]);
+    if(a!=null&&b!=null&&b>a){
+      const text=(m[7]||'').trim();
+      return text?{kind:'slot',start:a,end:b,text,done}:{kind:'draft',start:a,end:b};
+    }
+  }
+  m=s.match(/^(\d{1,2}):(\d{2})(?:\s+(.*))?$/);
+  if(m){
+    const a=txtMin(m[1],m[2]);
+    if(a!=null){
+      const text=(m[3]||'').trim();
+      return text?{kind:'slot',start:a,end:Math.min(TXT_MAX,a+30),text,done}:{kind:'draft',start:a,end:Math.min(TXT_MAX,a+30)};
+    }
+  }
+  return {kind:'todo',text:s,done};
+}
+function slotMin(slot){const [h,m]=slot.split(':').map(Number);return h*60+m;}
+
+/* 할 일 → 텍스트 */
+function tasksToText(){
+  const rows=[];
+  state.tasks.filter(t=>t.slot).forEach(t=>{
+    const a=slotMin(t.slot), b=a+getDurMin(t);
+    rows.push({start:a,line:(t.completed?'✓ ':'')+txtFmt(a)+' - '+txtFmt(b)+' '+t.text,id:t.id});
+  });
+  TXT.drafts.forEach(d=>rows.push({start:d.start,line:txtFmt(d.start)+' - '+txtFmt(d.end),id:null}));
+  rows.sort((x,y)=>x.start-y.start);
+  const un=state.tasks.filter(t=>!t.slot).map(t=>({line:(t.completed?'✓ ':'')+t.text,id:t.id}));
+  const all=rows.concat(un.length&&rows.length?[{line:'',id:null}]:[],un);
+  TXT.lineIds=all.map(r=>r.id);
+  return all.map(r=>r.line).join('\n');
+}
+function regenText(force){
+  const ta=document.getElementById('txt-ta');
+  if(!TXT.open||!ta||(!force&&document.activeElement===ta)) return;
+  try{TXT.drafts=JSON.parse(lsGet('tdraft:'+DK)||'[]');}catch{TXT.drafts=[];}
+  const v=tasksToText();
+  if(ta.value!==v) ta.value=v;
+  renderTxtGutter();
+}
+
+/* 텍스트 → 할 일 (기존 항목은 최대한 그대로 유지) */
+function applyText(){
+  const ta=document.getElementById('txt-ta'); if(!ta) return;
+  const lines=ta.value.split('\n'), parsed=lines.map(txtParse);
+  const byId=new Map(state.tasks.map(t=>[t.id,t])), used=new Set();
+  const newIds=new Array(lines.length).fill(null), out=[], drafts=[];
+  // 1차: 내용이 똑같은 기존 할 일과 연결 (줄 추가/이동에도 안 흔들리게)
+  parsed.forEach((p,i)=>{
+    if(p.kind!=='slot'&&p.kind!=='todo') return;
+    const same=state.tasks.find(t=>!used.has(t.id)&&t.text===p.text&&(TXT.lineIds[i]===t.id))||
+               state.tasks.find(t=>!used.has(t.id)&&t.text===p.text);
+    if(same){used.add(same.id);newIds[i]=same.id;}
+  });
+  // 2차: 같은 줄 위치에 있던 할 일 = 내용을 고친 것
+  parsed.forEach((p,i)=>{
+    if((p.kind!=='slot'&&p.kind!=='todo')||newIds[i]) return;
+    const id=TXT.lineIds[i];
+    if(id&&byId.has(id)&&!used.has(id)){used.add(id);newIds[i]=id;}
+  });
+  parsed.forEach((p,i)=>{
+    if(p.kind==='draft'){drafts.push({start:p.start,end:p.end});return;}
+    if(p.kind!=='slot'&&p.kind!=='todo') return;
+    let t=newIds[i]?{...byId.get(newIds[i])}:{id:uid(),created:Date.now(),duration:30,durUnit:'min'};
+    newIds[i]=t.id;
+    t.text=p.text;
+    if(!!t.completed!==p.done){t.completed=p.done;t.completedAt=p.done?Date.now():null;}
+    if(p.kind==='slot'){t.slot=txtFmt(p.start);setDurMin(t,p.end-p.start);}
+    else t.slot=null;
+    out.push(t);
+  });
+  TXT.lineIds=newIds;
+  const before=JSON.stringify(state.tasks), draftsChanged=JSON.stringify(drafts)!==JSON.stringify(TXT.drafts);
+  TXT.drafts=drafts;
+  if(draftsChanged) storeSet('tdraft:'+DK,drafts);
+  if(JSON.stringify(out)!==before){
+    state.tasks=out;
+    // TOP3 연결 유지
+    let t3=false;
+    state.top3.forEach(s=>{
+      if(!s.taskId) return;
+      const t=out.find(x=>x.id===s.taskId);
+      if(!t){s.taskId=null;t3=true;}
+      else if(s.text!==t.text||s.completed!==t.completed){s.text=t.text;s.completed=t.completed;t3=true;}
+    });
+    if(t3) saveT3();
+    saveToday();
+    TXT.applying=true;
+    try{renderLeft();renderGrid();renderProg();if(t3)renderTop3();}finally{TXT.applying=false;}
+  }
+  renderTxtGutter(parsed);
+}
+
+/* 줄 옆 상태 표시 */
+function renderTxtGutter(parsed){
+  const ta=document.getElementById('txt-ta'), g=document.getElementById('txt-gut');
+  if(!ta||!g) return;
+  parsed=parsed||ta.value.split('\n').map(txtParse);
+  const slots=parsed.map((p,i)=>({...p,i})).filter(p=>p.kind==='slot');
+  g.innerHTML=parsed.map((p,i)=>{
+    if(p.kind==='slot'){
+      if(p.start<TXT_MIN) return `<div title="시간표는 05:00부터예요" style="color:var(--red)">!</div>`;
+      const clash=slots.some(o=>o.i!==i&&p.start<o.end&&o.start<p.end);
+      return clash?`<div title="다른 일과 시간이 겹쳐요" style="color:var(--accent)">●</div>`
+                  :`<div title="${txtFmt(p.start)}부터 ${p.end-p.start}분" style="color:var(--green)">●</div>`;
+    }
+    if(p.kind==='todo') return `<div title="시간 없음 → 미배정 목록" style="color:var(--t3)">○</div>`;
+    if(p.kind==='draft') return `<div title="내용을 쓰면 시간표에 들어가요" style="color:var(--t4)">·</div>`;
+    return '<div></div>';
+  }).join('');
+  g.scrollTop=ta.scrollTop;
+}
+
+function onTxtInput(){
+  renderTxtGutter();
+  clearTimeout(TXT.timer);
+  TXT.timer=setTimeout(applyText,400);
+}
+function onTxtBlur(){
+  clearTimeout(TXT.timer);
+  applyText();
+  regenText(true); // 시간순 정렬 + 형식 정리
+}
+function toggleTextPanel(force){
+  TXT.open=typeof force==='boolean'?force:!TXT.open;
+  cfgSet('text_panel',TXT.open?'1':'0');
+  document.getElementById('tpanel').classList.toggle('hidden',!TXT.open);
+  document.getElementById('txt-btn').classList.toggle('on',TXT.open);
+  if(TXT.open){
+    try{TXT.drafts=JSON.parse(lsGet('tdraft:'+DK)||'[]');}catch{TXT.drafts=[];}
+    regenText();
+  }
+}
+
+/* ── 날짜 이동 (내일 계획 미리 짜기) ── */
+function dayName(k){
+  const diff=Math.round((new Date(k+'T00:00:00')-new Date(TK+'T00:00:00'))/86400000);
+  return diff===0?'오늘':diff===1?'내일':diff===2?'모레':diff===-1?'어제':null;
+}
+function updateDayHeader(){
+  const d=new Date(DK+'T00:00:00'), nm=dayName(DK);
+  document.getElementById('hdr-date').textContent=
+    `${d.getFullYear()}.${String(d.getMonth()+1).padStart(2,'0')}.${String(d.getDate()).padStart(2,'0')} ${KR[d.getDay()]}요일`;
+  const tag=document.getElementById('day-tag');
+  tag.textContent=DK===TK?'오늘':(nm||(DK>TK?'미래':'지난날'))+' · 오늘로';
+  tag.className='day-tag'+(DK>TK?' future':DK<TK?' past':'');
+  tag.style.cursor=DK===TK?'default':'pointer';
+  const who=nm||`${d.getMonth()+1}/${d.getDate()}`;
+  document.getElementById('lbl-tasks').textContent=`${who} 할 일`;
+  document.getElementById('lbl-top3').textContent=`${who} TOP 3`;
+  document.getElementById('lbl-th').textContent=nm==='오늘'?'오늘의 생각':`${who} 메모`;
+}
+function goToDay(k){
+  if(!k||k===DK&&state.view==='today') return;
+  clearTimeout(TXT.timer);
+  if(TXT.open&&document.activeElement===document.getElementById('txt-ta')) applyText();
+  if(thTimer){clearTimeout(thTimer);thTimer=null;storeSet('thoughts:'+DK,document.getElementById('th-ta').value);}
+  DK=k;
+  TXT.lineIds=[];
+  const ta=document.getElementById('th-ta'); if(ta) ta.value='';
+  loadLocalData();
+  autoAddTodayPlans();
+  updateDayHeader();
+  if(state.view!=='today') setView('today');
+  render();
+  regenText(true);
+}
+function shiftDay(n){
+  const d=new Date(DK+'T00:00:00'); d.setDate(d.getDate()+n); goToDay(fmt(d));
+}
+
 function render(){renderCarryover();renderLeft();renderGrid();renderProg();renderTop3();renderGoals();}
 
 init();
