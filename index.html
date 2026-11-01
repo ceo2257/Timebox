@@ -477,14 +477,26 @@ async function signIn(email,pw){
   cfgSet('user_id',d.user.id); cfgSet('user_email',d.user.email);
   return d;
 }
-async function refreshSession(){
-  const rt=cfgGet('refresh_token'); if(!rt) return false;
-  try{
-    const d=await sbAuthFetch('token?grant_type=refresh_token',{refresh_token:rt});
-    SB.token=d.access_token; USER_ID=d.user.id;
-    cfgSet('access_token',d.access_token); cfgSet('refresh_token',d.refresh_token);
-    return true;
-  }catch{return false;}
+/* 토큰 갱신 — 동시에 여러 번 호출돼도 한 번만 실행 */
+let _refreshing=null;
+function refreshSession(){
+  if(_refreshing) return _refreshing;
+  _refreshing=(async()=>{
+    const rt=cfgGet('refresh_token'); if(!rt) return false;
+    try{
+      const d=await sbAuthFetch('token?grant_type=refresh_token',{refresh_token:rt});
+      SB.token=d.access_token; USER_ID=d.user.id; cfgSet('user_id',d.user.id);
+      cfgSet('access_token',d.access_token); cfgSet('refresh_token',d.refresh_token);
+      return true;
+    }catch{return false;}
+  })();
+  const p=_refreshing;
+  p.then(()=>{if(_refreshing===p)_refreshing=null;});
+  return p;
+}
+/* JWT 안의 실제 계정 ID (기기마다 user_id가 어긋나는 것 방지) */
+function jwtSub(t){
+  try{return JSON.parse(atob(t.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))).sub||null;}catch{return null;}
 }
 function doSignOut(){
   if(!confirm('로그아웃할까요?'))return;
@@ -496,12 +508,10 @@ function doSignOut(){
   document.getElementById('a-pw').value='';
 }
 
-async function sbFetch(method,path,body){
+async function sbFetch(method,path,body,extraPrefer){
   if(!SB.token||!SB.ready) return null;
   try{
-    const prefer = (method==='POST'||method==='PUT')
-      ? 'return=minimal,resolution=merge-duplicates'
-      : 'return=representation';
+    const prefer=method==='POST'?'return=minimal'+(extraPrefer?','+extraPrefer:''):'return=representation';
     const r=await fetch(SB.url+'/rest/v1/'+path,{
       method,
       headers:{'apikey':SB.key,'Authorization':'Bearer '+SB.token,'Content-Type':'application/json','Prefer':prefer},
@@ -509,82 +519,266 @@ async function sbFetch(method,path,body){
     });
     if(r.status===401){
       const ok=await refreshSession();
-      if(!ok){setSyncStatus('err');return null;}
-      return sbFetch(method,path,body);
+      if(!ok){sessionExpired();return null;}
+      return sbFetch(method,path,body,extraPrefer);
     }
-    if(r.status===204||r.status===201||r.status===200){
-      const txt=await r.text();
-      return txt?JSON.parse(txt):[];
-    }
+    if(r.ok){const txt=await r.text();return txt?JSON.parse(txt):[];}
     return null;
   }catch{return null;}
+}
+let _expiredShown=false;
+function sessionExpired(){
+  setSyncStatus('err');
+  if(_expiredShown) return; _expiredShown=true;
+  if(typeof showReloginModal==='function') showReloginModal(cfgGet('user_email')||'');
+}
+
+/* ══════════ 동기화 엔진 ══════════
+   - 바뀐 키만 업로드 (dirty 큐, 새로고침/오프라인에도 유지)
+   - 30초마다 + 창으로 돌아올 때 다른 기기 변경사항 가져오기
+   - 같은 날을 두 기기에서 동시에 고치면 항목 단위로 합치기 (3-way merge)
+*/
+const SYNC={known:{},dirty:{},seq:0,flushing:false,pulling:false,lastOk:0,timer:null};
+function syncKey(n){return 'timebox_sync_'+n+'_'+USER_ID;}
+function syncLoad(){
+  try{SYNC.known=JSON.parse(localStorage.getItem(syncKey('known'))||'{}');}catch{SYNC.known={};}
+  try{SYNC.dirty=JSON.parse(localStorage.getItem(syncKey('dirty'))||'{}');}catch{SYNC.dirty={};}
+  SYNC.seq=Math.max(0,...Object.values(SYNC.dirty).map(Number).filter(n=>!isNaN(n)));
+}
+function syncSave(){
+  try{
+    localStorage.setItem(syncKey('known'),JSON.stringify(SYNC.known));
+    localStorage.setItem(syncKey('dirty'),JSON.stringify(SYNC.dirty));
+  }catch{}
+}
+function baseGet(k){try{const v=localStorage.getItem(syncKey('base')+'_'+k);return v==null?null:JSON.parse(v);}catch{return null;}}
+function baseSet(k,v){try{localStorage.setItem(syncKey('base')+'_'+k,JSON.stringify(v));}catch{}}
+function baseDel(k){try{localStorage.removeItem(syncKey('base')+'_'+k);}catch{}}
+function dirtyCount(){return Object.keys(SYNC.dirty).length;}
+
+/* 항목 단위로 합칠 수 있는 키: 날짜별 할 일, 계획, 목표, 책, 이월 기록 */
+function isMergeable(k){return /^\d{4}-\d{2}-\d{2}$/.test(k)||/^(plan|goals|carried):/.test(k)||k==='books';}
+function itemId(x){
+  if(x&&typeof x==='object') return x.id!=null?'i'+x.id:(x.created!=null?'c'+x.created:'j'+JSON.stringify(x));
+  return 'v'+JSON.stringify(x);
+}
+/* base(마지막 동기화 시점) 기준으로 local/remote 변경을 합침 */
+function merge3(base,local,remote){
+  const S=JSON.stringify, B=new Map((base||[]).map(x=>[itemId(x),x])), R=new Map(remote.map(x=>[itemId(x),x]));
+  const out=[], seen=new Set();
+  for(const x of local){
+    const k=itemId(x); seen.add(k);
+    if(R.has(k)){
+      const r=R.get(k), b=B.get(k);
+      out.push(b!==undefined&&S(x)===S(b)?r:x); // 내 쪽이 안 바뀌었으면 상대 수정 반영, 아니면 내 수정 유지
+    }else if(B.has(k)&&S(B.get(k))===S(x)){
+      continue; // 상대 기기에서 삭제함
+    }else out.push(x); // 내가 새로 추가함
+  }
+  for(const r of remote){
+    const k=itemId(r); if(seen.has(k)) continue;
+    if(B.has(k)&&S(B.get(k))===S(r)) continue; // 내가 삭제함
+    out.push(r); // 상대 기기에서 새로 추가함
+  }
+  return out;
 }
 
 function setSyncStatus(s){
   const dot=document.getElementById('sync-dot');
   const lbl=document.getElementById('sync-lbl');
   if(!dot) return;
+  const n=dirtyCount();
+  if(s==='ok'&&n>0) s='syncing';
   dot.className='sync-dot '+s;
-  lbl.textContent={ok:'동기화됨',syncing:'동기화 중',err:'오류',local:'로컬'}[s]||s;
+  let t={ok:'동기화됨',syncing:'동기화 중',err:'오류',local:'로컬'}[s]||s;
+  if(s==='err'&&n>0) t=`미전송 ${n}개`;
+  lbl.textContent=t;
+  if(SYNC.lastOk) lbl.title='마지막 동기화: '+new Date(SYNC.lastOk).toLocaleTimeString('ko-KR');
 }
 
-async function sbSet(key,value){
-  if(!SB.ready||!SB.token||!USER_ID) return false;
-  const enc=encodeURIComponent;
-  const row={user_id:USER_ID,data_key:key,data_value:JSON.stringify(value),updated_at:new Date().toISOString()};
-  // 먼저 DELETE 후 INSERT (가장 확실한 upsert)
-  await sbFetch('DELETE',`timebox?user_id=eq.${enc(USER_ID)}&data_key=eq.${enc(key)}`);
-  const r=await sbFetch('POST','timebox',row);
-  if(r!==null){setSyncStatus('ok');return true;}
-  setSyncStatus('err');return false;
-}
-
-// 45분마다 토큰 자동 갱신
-setInterval(()=>{
-  if(SB.ready&&SB.token&&USER_ID) refreshSession().catch(()=>{});
-},45*60*1000);
-
-async function pullFromCloud(){
-  if(!SB.ready||!SB.token||!USER_ID){setSyncStatus('local');return false;}
-  setSyncStatus('syncing');
-  try{
-    const rows=await sbFetch('GET',`timebox?user_id=eq.${encodeURIComponent(USER_ID)}&select=data_key,data_value`);
-    if(rows===null){setSyncStatus('err');return false;}
-    if(rows.length>0){
-      // 클라우드 데이터 → 로컬에 저장
-      rows.forEach(r=>{
-        try{lsSet(r.data_key,r.data_value);bkSet(r.data_key,r.data_value);}catch{}
-      });
-      setSyncStatus('ok');
-      return true;
-    } else {
-      // 클라우드 비어있음 → 로컬 데이터를 클라우드에 업로드
-      setSyncStatus('ok');
-      uploadLocalToCloud();
-      return false;
-    }
-  }catch{setSyncStatus('err');return false;}
-}
-
-async function uploadLocalToCloud(){
-  const keys=lsKeys().filter(k=>!k.startsWith('_'));
-  if(keys.length===0) return;
-  setSyncStatus('syncing');
-  let ok=true;
-  for(const k of keys){
-    const v=lsGet(k);
-    if(v){try{const r=await sbSet(k,JSON.parse(v));if(!r)ok=false;}catch{ok=false;}}
-  }
-  setSyncStatus(ok?'ok':'err');
-}
-
-/* ── STORE ── */
-async function storeSet(key,value){
+/* 로컬 저장 + 업로드 예약 */
+function storeSet(key,value){
   const str=JSON.stringify(value);
-  lsSet(key,str);
-  bkSet(key,str);
-  sbSet(key,value); // fire and forget — 실패해도 로컬에는 저장됨
+  if(!SYNC.dirty[key]) baseSet(key,(()=>{try{const p=lsGet(key);return p==null?null:JSON.parse(p);}catch{return null;}})());
+  lsSet(key,str); bkSet(key,str);
+  SYNC.dirty[key]=++SYNC.seq; syncSave();
+  scheduleFlush(600);
 }
+function scheduleFlush(ms){
+  clearTimeout(SYNC.timer);
+  SYNC.timer=setTimeout(flushDirty,ms);
+}
+
+async function sbGetRow(key){
+  const enc=encodeURIComponent;
+  const rows=await sbFetch('GET',`timebox?user_id=eq.${enc(USER_ID)}&data_key=eq.${enc(key)}&select=data_value,updated_at`);
+  if(rows===null) return undefined; // 네트워크 오류
+  return rows[0]||null;
+}
+async function sbUpsert(key,value,ts){
+  const row={user_id:USER_ID,data_key:key,data_value:JSON.stringify(value),updated_at:ts};
+  let r=await sbFetch('POST','timebox?on_conflict=user_id,data_key',row,'resolution=merge-duplicates');
+  if(r!==null) return true;
+  // 예비 경로: 지우고 다시 넣기
+  const enc=encodeURIComponent;
+  await sbFetch('DELETE',`timebox?user_id=eq.${enc(USER_ID)}&data_key=eq.${enc(key)}`);
+  r=await sbFetch('POST','timebox',row);
+  return r!==null;
+}
+
+async function flushDirty(){
+  if(!SB.ready||!SB.token||!USER_ID) return;
+  if(SYNC.flushing){scheduleFlush(1000);return;}
+  if(!dirtyCount()){setSyncStatus('ok');return;}
+  SYNC.flushing=true; setSyncStatus('syncing');
+  let failed=false, touchedState=false;
+  try{
+    for(const key of Object.keys(SYNC.dirty)){
+      const mySeq=SYNC.dirty[key];
+      const localStr=lsGet(key);
+      if(localStr==null){delete SYNC.dirty[key];baseDel(key);continue;}
+      let value; try{value=JSON.parse(localStr);}catch{delete SYNC.dirty[key];continue;}
+
+      const remote=await sbGetRow(key);
+      if(remote===undefined){failed=true;break;}
+      if(remote&&remote.updated_at!==SYNC.known[key]){
+        // 마지막으로 본 뒤 다른 기기가 이 키를 바꿨음 → 합치기
+        let rv; try{rv=JSON.parse(remote.data_value);}catch{rv=null;}
+        if(isMergeable(key)&&Array.isArray(value)&&Array.isArray(rv)){
+          const merged=merge3(baseGet(key),value,rv);
+          if(lsGet(key)!==localStr) continue; // 그 사이 또 수정됨 → 다음 차례에
+          value=merged;
+          if(applyLocal(key,JSON.stringify(merged))) touchedState=true;
+        }
+      }
+      const ts=new Date().toISOString();
+      const ok=await sbUpsert(key,value,ts);
+      if(!ok){failed=true;break;}
+      SYNC.known[key]=ts;
+      if(SYNC.dirty[key]===mySeq){delete SYNC.dirty[key];baseDel(key);}
+      else baseSet(key,value); // 업로드 중에 또 수정됨 → 방금 올린 값이 새 기준
+      syncSave();
+    }
+  }finally{
+    SYNC.flushing=false;
+  }
+  if(touchedState) refreshViews();
+  if(failed){setSyncStatus('err');scheduleFlush(15000);}
+  else{SYNC.lastOk=Date.now();setSyncStatus('ok');if(dirtyCount())scheduleFlush(500);}
+}
+
+/* 사용자가 편집 중이면 화면 갱신을 미룸 (편집 중인 내용 덮어쓰기 방지) */
+function userBusy(){
+  if(typeof rsState!=='undefined'&&rsState) return true;
+  if(state.dragging) return true;
+  const a=document.activeElement;
+  return !!(a&&a.id!=='add-input'&&a.id!=='goal-input'&&a.id!=='mg-input'&&a.id!=='book-input'&&(a.tagName==='INPUT'||a.tagName==='TEXTAREA'));
+}
+/* 로컬 저장소에 반영. 화면 상태(state)에 영향 있으면 true */
+function applyLocal(key,str){
+  lsSet(key,str); bkSet(key,str);
+  if(key===TK){try{state.tasks=migrateDurations(JSON.parse(str));}catch{} return true;}
+  if(key===YK||key==='carried:'+YK||key==='top3:'+TK||key==='goals:'+MK||key==='thoughts:'+TK||key.startsWith('plan')||key==='books'||/^\d{4}-\d{2}-\d{2}$/.test(key)) return true;
+  return false;
+}
+function refreshViews(){
+  loadLocalData(true);
+  render();
+  if(state.view==='month') loadMonth();
+}
+
+/* 다른 기기 변경사항 가져오기 */
+async function pullChanges(){
+  if(!SB.ready||!SB.token||!USER_ID){setSyncStatus('local');return false;}
+  if(SYNC.pulling) return false;
+  if(userBusy()) return false; // 편집 중이면 다음 주기에
+  SYNC.pulling=true;
+  try{
+    const enc=encodeURIComponent;
+    const list=await sbFetch('GET',`timebox?user_id=eq.${enc(USER_ID)}&select=data_key,updated_at`);
+    if(list===null){setSyncStatus('err');return false;}
+    const changed=list.filter(r=>SYNC.known[r.data_key]!==r.updated_at&&!SYNC.dirty[r.data_key]).map(r=>r.data_key);
+    let touched=false;
+    for(let i=0;i<changed.length;i+=40){
+      const batch=changed.slice(i,i+40);
+      const inList=batch.map(k=>'"'+k.replace(/"/g,'\\"')+'"').join(',');
+      const rows=await sbFetch('GET',`timebox?user_id=eq.${enc(USER_ID)}&data_key=in.(${enc(inList)})&select=data_key,data_value,updated_at`);
+      if(rows===null){setSyncStatus('err');return false;}
+      for(const r of rows){
+        if(SYNC.dirty[r.data_key]) continue;
+        if(lsGet(r.data_key)!==r.data_value){ if(applyLocal(r.data_key,r.data_value)) touched=true; }
+        SYNC.known[r.data_key]=r.updated_at;
+      }
+    }
+    syncSave();
+    if(touched) refreshViews();
+    SYNC.lastOk=Date.now();
+    setSyncStatus('ok');
+    return touched;
+  }finally{SYNC.pulling=false;}
+}
+
+/* 이 버전 첫 실행: 클라우드와 이 기기 데이터를 비교해서 빠진 것 복구 */
+async function firstSyncRecover(){
+  const enc=encodeURIComponent;
+  const rows=await sbFetch('GET',`timebox?user_id=eq.${enc(USER_ID)}&select=data_key,data_value,updated_at`);
+  if(rows===null) return false;
+  const remoteKeys=new Set();
+  for(const r of rows){
+    remoteKeys.add(r.data_key);
+    const local=lsGet(r.data_key);
+    SYNC.known[r.data_key]=r.updated_at;
+    if(local==null||local===r.data_value){ if(local==null) applyLocal(r.data_key,r.data_value); continue; }
+    let lv,rv; try{lv=JSON.parse(local);rv=JSON.parse(r.data_value);}catch{applyLocal(r.data_key,r.data_value);continue;}
+    let result;
+    if(isMergeable(r.data_key)&&Array.isArray(lv)&&Array.isArray(rv)){
+      result=merge3([],lv,rv); // 양쪽에 있던 항목 모두 살림
+    }else if(typeof lv==='string'&&typeof rv==='string'){
+      result=lv.includes(rv)?lv:rv.includes(lv)?rv:rv; // 생각 메모: 더 긴 쪽(포함 관계)
+    }else if(r.data_key.startsWith('top3:')&&Array.isArray(rv)&&rv.every(s=>!s.text)){
+      result=lv;
+    }else result=rv;
+    const rs=JSON.stringify(result);
+    applyLocal(r.data_key,rs);
+    if(rs!==r.data_value){baseSet(r.data_key,rv);SYNC.dirty[r.data_key]=++SYNC.seq;}
+  }
+  // 클라우드에 아예 없는 이 기기 데이터 → 업로드
+  for(const k of lsKeys()){
+    if(k.startsWith('_')||remoteKeys.has(k)) continue;
+    baseSet(k,null); SYNC.dirty[k]=++SYNC.seq;
+  }
+  syncSave();
+  cfgSet('sync_v3_'+USER_ID,'1');
+  return true;
+}
+
+async function startSync(){
+  if(!SB.ready||!SB.token||!USER_ID){setSyncStatus('local');return;}
+  setSyncStatus('syncing');
+  if(!cfgGet('sync_v3_'+USER_ID)){
+    const ok=await firstSyncRecover();
+    if(!ok){setSyncStatus('err');return;}
+    refreshViews();
+  }else{
+    await pullChanges();
+  }
+  await flushDirty();
+}
+
+/* 주기 동기화: 30초마다 가져오기 / 창 복귀·온라인 복귀 시 즉시 */
+setInterval(()=>{if(document.visibilityState==='visible'){pullChanges().then(()=>{if(dirtyCount())flushDirty();});}},30000);
+document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState==='visible') pullChanges().then(()=>flushDirty());
+  else if(dirtyCount()) flushDirty(); // 창 닫기/전환 전에 올리기
+});
+window.addEventListener('focus',()=>pullChanges());
+window.addEventListener('online',()=>{flushDirty();pullChanges();});
+// 45분마다 토큰 갱신
+setInterval(()=>{if(SB.ready&&SB.token&&USER_ID)refreshSession();},45*60*1000);
+
+/* 구버전 호환용 (호출되는 곳이 남아있을 수 있음) */
+async function pullFromCloud(){return pullChanges();}
+async function uploadLocalToCloud(){for(const k of lsKeys()){if(!k.startsWith('_')){SYNC.dirty[k]=++SYNC.seq;}}syncSave();return flushDirty();}
 
 /* ── SETUP ── */
 function copySQL(){
@@ -662,16 +856,14 @@ async function launchApp(){
 
   migrateOldData();
   buildTimeGrid();
+  syncLoad();
 
-  // 1. 로컬(+백업) 데이터 즉시 로드
+  // 1. 이 기기 데이터 즉시 표시
   loadLocalData();
   render();
-  setSyncStatus('syncing');
 
-  // 2. 클라우드에서 최신 데이터 가져오기 (백그라운드)
-  pullFromCloud().then(synced=>{
-    if(synced){loadLocalData();render();}
-  });
+  // 2. 클라우드와 동기화한 뒤에 계획 자동 추가 (다른 기기 데이터 덮어쓰기 방지)
+  startSync().finally(()=>{autoAddTodayPlans();});
 }
 
 function loadLocalData(){
@@ -689,18 +881,23 @@ function loadLocalData(){
   }catch{state.carryover=[];}
   try{const t3=get('top3:'+TK);state.top3=t3?JSON.parse(t3):mk3();}catch{state.top3=mk3();}
   try{const g=get('goals:'+MK);state.goals=g?JSON.parse(g):[];}catch{state.goals=[];}
-  try{const th=get('thoughts:'+TK);if(th){const ta=document.getElementById('th-ta');if(ta){ta.value=th;updateCC();}}}catch{}
-  // Fix2: 오늘 날짜의 미리 쓴 계획 자동 추가
-  autoAddTodayPlans();
+  try{
+    const th=get('thoughts:'+TK);
+    const ta=document.getElementById('th-ta');
+    if(ta&&document.activeElement!==ta){
+      let v=th||''; try{if(v.startsWith('"'))v=JSON.parse(v);}catch{}
+      ta.value=v; updateCC();
+    }
+  }catch{}
 }
 
 /* Fix2: 미리 쓴 계획 → 오늘 할 일 자동 추가 */
 function autoAddTodayPlans(){
-  if(lsGet('plan_added:'+TK)) return; // 이미 추가됨
+  if(lsGet('plan_added:'+TK)) return; // 이미 추가됨 (다른 기기 포함)
   try{
     const plans=JSON.parse(lsGet('plan:'+TK)||'[]');
     const undone=plans.filter(p=>!p.done);
-    if(!undone.length){lsSet('plan_added:'+TK,'1');return;}
+    if(!undone.length) return;
     let added=0;
     undone.forEach(p=>{
       if(!state.tasks.find(t=>t.text===p.text)){
@@ -708,9 +905,8 @@ function autoAddTodayPlans(){
         added++;
       }
     });
-    if(added>0) saveToday();
-    lsSet('plan_added:'+TK,'1');
-    bkSet('plan_added:'+TK,'1');
+    if(added>0){saveToday();render();}
+    storeSet('plan_added:'+TK,'1');
   }catch{}
 }
 
@@ -740,7 +936,16 @@ async function init(){
   const email=cfgGet('user_email')||'';
 
   if(uid_&&(at||rt)){
-    USER_ID=uid_; SB.token=at||'';
+    const sub=jwtSub(at||'');
+    if(sub&&sub!==uid_){
+      // 이 기기에 다른 ID로 저장돼 있던 데이터를 실제 계정 ID 쪽으로 복사
+      const oldP='tb_'+uid_+'_', newP='tb_'+sub+'_';
+      try{Object.keys(localStorage).filter(k=>k.startsWith(oldP)).forEach(k=>{
+        const nk=newP+k.slice(oldP.length); if(localStorage.getItem(nk)==null) localStorage.setItem(nk,localStorage.getItem(k));
+      });}catch{}
+      cfgSet('user_id',sub);
+    }
+    USER_ID=sub||uid_; SB.token=at||'';
     // 먼저 앱 로드 (로컬 데이터 즉시 표시)
     launchApp();
     // 토큰 갱신 시도
@@ -793,8 +998,9 @@ async function doRelogin(email){
   try{
     await signIn(email,pw);
     document.getElementById('relogin-modal')?.remove();
-    setSyncStatus('syncing');
-    pullFromCloud().then(synced=>{if(synced){loadLocalData();render();}});
+    _expiredShown=false;
+    syncLoad();
+    startSync();
   }catch(e){
     errEl.textContent=e.message||'로그인 실패';
     errEl.style.display='block';
@@ -850,8 +1056,6 @@ function pullCarryover(id){
   // Fix1: 이월된 항목 ID 기록 → 새로고침해도 다시 안 뜸
   const carried=JSON.parse(lsGet('carried:'+YK)||'[]');
   carried.push(id);
-  lsSet('carried:'+YK,JSON.stringify(carried));
-  bkSet('carried:'+YK,JSON.stringify(carried));
   storeSet('carried:'+YK,carried);
   saveToday();renderCarryover();renderLeft();renderProg();
 }
@@ -908,9 +1112,7 @@ function autoSaveTh(){
   clearTimeout(thTimer);
   thTimer=setTimeout(()=>{
     const v=document.getElementById('th-ta').value;
-    lsSet('thoughts:'+TK,JSON.stringify(v));
-    bkSet('thoughts:'+TK,JSON.stringify(v));
-    sbSet('thoughts:'+TK,v);
+    storeSet('thoughts:'+TK,v);
     sv.textContent='저장됨 ✓';sv.className='saved';
     setTimeout(()=>{sv.textContent='';},2000);
   },700);
@@ -1463,21 +1665,6 @@ function renderBooks(){
 }
 function render(){renderCarryover();renderLeft();renderGrid();renderProg();renderTop3();renderGoals();}
 
-/* ── 주기적 동기화 (5분마다 미저장 데이터 재시도) ── */
-setInterval(async()=>{
-  if(!SB.ready||!SB.token||!USER_ID) return;
-  // 토큰 갱신
-  await refreshSession().catch(()=>{});
-  // 로컬 데이터 전체 클라우드에 동기화
-  const keys=lsKeys().filter(k=>!k.startsWith('_'));
-  if(keys.length===0) return;
-  let ok=true;
-  for(const k of keys){
-    const v=lsGet(k);
-    if(v){try{const r=await sbSet(k,JSON.parse(v));if(!r)ok=false;}catch{ok=false;}}
-  }
-  if(ok) setSyncStatus('ok');
-}, 5*60*1000);
 init();
 </script>
 </body>
